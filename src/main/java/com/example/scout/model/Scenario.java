@@ -2,6 +2,7 @@ package com.example.scout.model;
 
 public enum Scenario {
     CHECK("Check on hold", "I deposited a $1,000 check yesterday. When can I withdraw it?"),
+    POLICY("Policy search", "What is the check deposit availability policy?"),
     BROAD("Withdrawal issue", "Why can’t I withdraw my money?"),
     NO_DATE("No release date", "Why can’t I withdraw my $500?"),
     MULTIPLE("Two matching checks", "When will my $1,000 check from yesterday clear?"),

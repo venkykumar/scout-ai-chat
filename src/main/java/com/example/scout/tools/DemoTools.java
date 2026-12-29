@@ -5,7 +5,6 @@ import com.example.scout.model.Scenario;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.Optional;
 
 import static com.example.scout.model.Records.TODAY;
 import static com.example.scout.model.Scenario.*;
@@ -46,16 +45,6 @@ public class DemoTools {
                 .filter(d -> route.amount() == null || route.amount() == d.amount())
                 .filter(d -> route.date() == null || d.deposited().equals(route.date()))
                 .filter(d -> route.time() == null || d.time().equals(route.time())).toList();
-    }
-
-    public Optional<Policy> policy(String topic, boolean stale) {
-        var start = TODAY.minusYears(1);
-        return List.of(
-                new Policy("wire", "1.0", start, TODAY.plusYears(1), "Wires are processed separately."),
-                new Policy("check", "2.1", start, stale ? TODAY.minusDays(1) : TODAY.plusYears(1),
-                        "Check deposits may appear in your balance before they clear.")
-        ).stream().filter(p -> p.topic().equals(topic) && !p.effective().isAfter(TODAY)
-                && p.expires().isAfter(TODAY)).findFirst();
     }
 
     public enum Read { DEPOSITS, TRADES, TRANSFERS, RESTRICTIONS, MARGIN }

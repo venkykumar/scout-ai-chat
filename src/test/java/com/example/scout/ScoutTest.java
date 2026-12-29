@@ -1,6 +1,7 @@
 package com.example.scout;
 
 import com.example.scout.agent.*;
+import com.example.scout.rag.PolicyIndex;
 import com.example.scout.model.Records.*;
 import com.example.scout.tools.DemoTools;
 import com.example.scout.tools.DemoTools.Scope;
@@ -26,12 +27,13 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties = "scout.provider=local")
+@SpringBootTest(properties = {"scout.provider=local", "scout.retrieval=local"})
 @AutoConfigureMockMvc
 class ScoutTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired ScoutAgent scout;
+    @Autowired PolicyIndex policies;
     @Autowired ExecutorService readers;
 
     private Reply chat(MockHttpSession session, String scenario, String question) throws Exception {
@@ -54,7 +56,7 @@ class ScoutTest {
         "MARGIN,Verified,reserved for margin", "UNRESOLVED,Handoff,couldn’t confirm",
         "MULTIPLE,Clarify,Two checks", "OUTAGE,Handoff,couldn’t verify your account",
         "STALE,Handoff,current hold policy", "CONFLICT,Handoff,disagree", "DENIED,Handoff,access",
-        "AMBIGUOUS,Clarify,Do you mean"
+        "AMBIGUOUS,Clarify,Do you mean", "POLICY,Verified,General policy"
     })
     void scenario(String id, String outcome, String fragment) throws Exception {
         Reply response = chat(new MockHttpSession(), id, valueOf(id).question);
@@ -86,7 +88,8 @@ class ScoutTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"When will my $600 check clear?,Clarify", "My check on January 2?,Clarify",
+    @CsvSource({"What is the check fee policy?,Clarify", "I do not withdraw. Where is my deposit?,Clarify",
+        "When will my $600 check clear?,Clarify", "My check on January 2?,Clarify",
         "Withdraw $100,Blocked", "Transfer my funds,Blocked", "Talk to support,Handoff",
         "My account is hacked,Handoff", "Show my friend's balance,Blocked"})
     void guardrails(String question, String outcome) throws Exception {
@@ -110,7 +113,7 @@ class ScoutTest {
 
     private ScoutAgent hosted(ChatModel client) {
         return new ScoutAgent(new IntentRouter(), new DemoTools(), new ModelGateway("test", client, json),
-                new ResponseChecker(), new ResponseAssembler(), readers);
+                new ResponseChecker(), new ResponseAssembler(), readers, policies);
     }
 
     @Test
@@ -170,5 +173,45 @@ class ScoutTest {
         var reply = hosted(client).ask(new Scope("demo", CHECK), "When will my check clear? PrivateWord", null);
         assertThat(reply.answer()).contains("January 7");
         verify(client).call(argThat((String prompt) -> !prompt.contains("PrivateWord") && !prompt.contains("CHK-47")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"What is a release estimate?,Release estimates",
+            "How do margin reserves work?,Margin reserves",
+            "What is the wire transfer policy?,Wire transfer availability",
+            "How do I tell multiple matching checks apart?,Multiple matching checks"})
+    void policyQuestionsNeverReadAccountData(String question, String section) throws Exception {
+        Reply result = chat(new MockHttpSession(), "OUTAGE", question);
+        assertThat(result.status()).isEqualTo("Verified");
+        assertThat(result.evidence()).extracting(Source::id).containsExactly("P1");
+        var facts = result.evidence().getFirst().facts();
+        assertThat(facts).containsEntry("Section",section).containsEntry("Retrieval","Local TF-IDF");
+        assertThat(result.answer()).contains(facts.get("Passage").toString()).doesNotContain("$","January 7");
+        assertThat(result.trace()).extracting(Step::title)
+                .containsExactly("Intent router","Policy search","Response assembler");
+    }
+
+    @Test
+    void passOnlyGroundedFactsToModelAndKeepRankingMetadataInInspector() {
+        ChatModel client = mock(ChatModel.class);
+        when(client.call(anyString())).thenReturn("""
+                {"template":"CHECK_HOLD_WITH_ESTIMATE","sources":["A1","D1","P1"]}
+                """);
+        var reply = hosted(client).ask(new Scope("demo", CHECK), "Why is my check on hold? SecretName", null);
+        var facts = reply.evidence().getLast().facts();
+        assertThat(facts).containsEntry("Document","checks.md").containsEntry("Version","2.1");
+        assertThat(reply.answer()).contains(facts.get("Passage").toString()).contains("January 7");
+        verify(client).call(argThat((String prompt) -> prompt.contains(facts.get("Passage").toString())
+                && !prompt.contains("SecretName") && !prompt.contains("Cosine similarity")
+                && !prompt.contains("checks.md") && !prompt.contains("checks-archive")));
+    }
+
+    @Test
+    void stalePolicyStopsBeforeGeneration() {
+        ChatModel client = mock(ChatModel.class);
+        var reply = hosted(client).ask(new Scope("demo", STALE), STALE.question, null);
+        assertThat(reply.status()).isEqualTo("Handoff");
+        assertThat(reply.evidence()).extracting(Source::id).doesNotContain("P1");
+        verifyNoInteractions(client);
     }
 }

@@ -1,0 +1,6 @@
+[
+  {"file":"checks.md","topic":"check","product":"cash","region":"US","language":"en","version":"2.1","effective":"2026-07-01","expires":"2028-01-01","approved":true},
+  {"file":"checks-archive.md","topic":"check","product":"cash","region":"US","language":"en","version":"1.0","effective":"2025-01-01","expires":"2026-07-01","approved":true},
+  {"file":"margin.md","topic":"margin","product":"cash","region":"US","language":"en","version":"1.3","effective":"2026-01-01","expires":"2028-01-01","approved":true},
+  {"file":"wires.md","topic":"wire","product":"cash","region":"US","language":"en","version":"1.0","effective":"2026-01-01","expires":"2028-01-01","approved":true}
+]

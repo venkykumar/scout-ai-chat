@@ -1,19 +1,29 @@
 package com.example.scout.agent;
 
 import com.example.scout.model.Records.*;
+import com.example.scout.rag.PolicyIndex.Match;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /** Request-scoped, customer-visible trace. Never log questions or raw tool responses. */
 final class Run {
     final List<Source> evidence = new ArrayList<>();
     final List<Step> trace = new ArrayList<>();
     final String provider;
-    int calls;
+    private static final Logger log = LoggerFactory.getLogger(Run.class);
+    final RunBudget budget;
+    private String policyId = "none";
 
-    Run(String provider) { this.provider = provider; }
+    Run(String provider, RunBudget budget) {
+        this.provider = provider;
+        this.budget = budget;
+    }
 
     void step(String title, String summary, String detail, String... ids) {
         trace.add(new Step(title, summary, detail, List.of(ids), false));
@@ -30,13 +40,26 @@ final class Run {
                 "Estimated release", d.estimate() == null ? "Unavailable" : d.estimate().toString())));
     }
 
-    void policy(Policy p) {
-        evidence.add(new Source("P1", "Policy", "Policy search", Map.of("Passage", p.text(),
-                "Version", p.version(), "Effective", p.effective().toString(), "Expires", p.expires().toString())));
+    void policy(Match match) {
+        var p = match.passage();
+        var article = p.article();
+        policyId = p.id();
+        evidence.add(new Source("P1", "Policy", "Policy search", Map.of(
+                "Passage", p.text(), "Section", p.heading(), "Document", article.file(),
+                "Version", article.version(), "Effective", article.effective().toString(),
+                "Expires", article.expires().toString(), "Retrieval", match.method(),
+                "Cosine similarity", String.format(Locale.ROOT, "%.3f", match.score()))));
     }
 
     Reply done(String status, String answer, String... suggestions) {
-        return new Reply(status, answer, List.of(suggestions), trace, evidence, calls, provider, null);
+        return complete(status, answer, List.of(suggestions), null);
+    }
+
+    private Reply complete(String status, String answer, List<String> suggestions, Handoff handoff) {
+        log.debug("intent={} status={} reads={} chatCalls={} policy={} sources={} elapsedMs={}",
+                trace.getFirst().summary(), status, budget.reads(), budget.calls(), policyId,
+                evidence.stream().map(Source::id).toList(), TimeUnit.NANOSECONDS.toMillis(budget.elapsed()));
+        return new Reply(status, answer, suggestions, trace, evidence, budget.calls(), provider, handoff);
     }
 
     Reply handoff(String reason, String answer, boolean security) {
@@ -45,6 +68,6 @@ final class Run {
                 : "Verify the account and review the withdrawal restriction.";
         var handoff = new Handoff(team, reason, action, evidence.stream().map(Source::id).toList());
         trace.add(new Step("Support handoff", reason, action, handoff.sources(), true));
-        return new Reply("Handoff", answer, List.of(), trace, evidence, calls, provider, handoff);
+        return complete("Handoff", answer, List.of(), handoff);
     }
 }

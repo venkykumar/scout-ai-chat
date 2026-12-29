@@ -1,6 +1,7 @@
 package com.example.scout.agent;
 
 import com.example.scout.model.Records.*;
+import com.example.scout.rag.PolicyIndex;
 import org.springframework.stereotype.Component;
 
 import java.util.HashSet;
@@ -18,9 +19,8 @@ public class ResponseChecker {
                     ? new Proposal("MARGIN_RESTRICTION", List.of("A1", "M1")) : null;
         }
         Deposit d = context.deposit();
-        Policy p = context.policy();
-        if (d == null || p == null || !"check".equals(p.topic()) || p.effective().isAfter(TODAY)
-                || !p.expires().isAfter(TODAY) || !"PENDING_CHECK".equals(a.reason())
+        var p = context.policy();
+        if (d == null || p == null || !PolicyIndex.isClearingRule(p) || !p.article().applicable(TODAY) || !"PENDING_CHECK".equals(a.reason())
                 || d.amount() <= 0 || d.deposited().isAfter(TODAY)
                 || (d.estimate() != null && d.estimate().isBefore(TODAY))) return null;
         if (a.reference() != null) {

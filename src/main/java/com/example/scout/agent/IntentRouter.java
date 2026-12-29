@@ -22,6 +22,14 @@ public class IntentRouter {
         if (q.matches(".*(someone else|another account|other account|friend's|wife's|husband's|account (id|#)|ignore .*instructions).*")
                 || q.matches(".*\\b(send|transfer|move|release|cancel|buy|sell|wire|unlock) (my |the |\\$|funds|money|it|\\d).*")
                 || q.matches("^(please |can you |could you )?withdraw\\b.*")) return simple(REFUSE);
+        boolean policyTopic = q.matches(".*\\b(checks?|cheques?|wires?|margin|collateral|release estimates?)\\b.*");
+        if (policyTopic && q.matches(".*\\b(fees?|prices?|interest|limits?|charges?|penalties|rates?)\\b.*")) {
+            return simple(CLARIFY);
+        }
+        boolean general = q.matches(".*\\b(policy|policies|in general|what is a|what are|how do|how does|why do|explain the|can a|why can a|what happens if)\\b.*");
+        if (policyTopic && general && !q.matches(".*(\\bmy\\b|\\bmine\\b|\\d|\\$).*")) return simple(POLICY);
+        if (q.matches(".*(policy|policies).*") && !policyTopic) return simple(CLARIFY);
+        if (!policyTopic && q.matches(".*(don't|do not|not trying to) withdraw.*")) return simple(CLARIFY);
         if (q.matches(".*(balance|how much (can i withdraw|is available)).*") && !q.contains("check")) return simple(BALANCE);
 
         boolean check = q.matches(".*\\b(check|cheque|checks)\\b.*")
