@@ -61,6 +61,45 @@ The orchestrator starts independent reads on Java virtual threads. The request t
 
 The policy lookup filters a tiny in-memory catalog by topic and validity. It uses no vector database. The router recognizes a limited set of English phrases, whole-dollar amounts, yesterday, January dates and ISO dates. All reads are in-process fixtures. Sessions simulate one signed-in user. This is a local teaching application with no real authentication, audit store, account mutations or ticket delivery.
 
+## Sequence diagram for a check on hold
+
+In the **Check on hold** scenario, the customer asks, “I deposited a $1,000 check yesterday. When can I withdraw it?” Scout knows the deposit type up front, so it can start all three reads together. The Deposits API supplies the January 7 estimate. The policy explains why the balance includes funds that are still clearing.
+
+```mermaid
+sequenceDiagram
+    participant UI as Web client
+    participant S as ScoutAgent
+    participant T as DemoTools
+    participant C as ResponseChecker
+    participant M as Hosted model
+
+    UI->>S: POST /api/chat via ChatController
+    S->>S: Route to CHECK_AVAILABILITY
+    par Account balance
+        S->>T: Read the session account
+        T-->>S: A1 · $1,200 total, $200 available
+    and Check deposit
+        S->>T: Match $1,000 deposited January 4
+        T-->>S: D1 · On hold, estimated January 7
+    and Policy search
+        S->>T: Find the current check policy
+        T-->>S: P1 · Checks can appear before clearing
+    end
+    S->>C: Validate the matched check, balance and policy
+    C-->>S: Supported template and source IDs
+    opt Hosted mode only
+        S->>M: Send verified facts without identifiers
+        M-->>S: Propose a template and source IDs
+    end
+    S->>C: Check the candidate against the records
+    C-->>S: Accept or reject
+    S->>S: Use the verified fallback if rejected
+    S->>S: Fill amounts and date from A1 and D1
+    S-->>UI: $200 available now, January 7 estimate, evidence and trace
+```
+
+**Try a different outcome.** Select **Two matching checks** to see Scout ask for clarification before choosing a template. With **No release date**, Scout explains the hold without quoting a date, even if a hosted model proposes one.
+
 ## Optional hosted models
 
 Set the provider, model ID and corresponding API key in the server environment before starting the application. Keep credentials out of the repository and browser.
