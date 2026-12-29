@@ -15,8 +15,14 @@ public final class Records {
     public record Balance(int total, int available, String reason, String reference) {
         public int gap() { return total - available; }
     }
-    public record Deposit(String id, int amount, LocalDate deposited, String time, LocalDate estimate) {}
-    public record Context(Balance account, Deposit deposit, Passage policy, Integer margin) {}
+    public record Deposit(String id, int amount, LocalDate deposited, String time, LocalDate estimate) {
+        public boolean matches(Route route) {
+            return (route.amount() == null || route.amount() == amount)
+                    && (route.date() == null || deposited.equals(route.date()))
+                    && (route.time() == null || time.equals(route.time()));
+        }
+    }
+    public record Context(Balance account, Deposit deposit, Passage policy, ServiceApi.Hold hold) {}
     public record Proposal(String template, List<String> sources) {}
     public record Source(String id, String name, String tool, Map<String, Object> facts) {}
     public record Step(String title, String summary, String detail, List<String> sources, boolean stopped) {}

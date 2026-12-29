@@ -15,8 +15,15 @@ public class ResponseAssembler {
 
     public String render(Context context, Proposal approved, boolean why) {
         String available = "You can withdraw " + money(context.account().available()) + " now.";
-        if (approved.template().equals("MARGIN_RESTRICTION")) {
-            return available + " The other " + money(context.margin()) + " is reserved for margin.";
+        if (context.hold() != null) {
+            String reason = switch (approved.template()) {
+                case "MARGIN_RESTRICTION" -> "is reserved for margin.";
+                case "UNSETTLED_TRADE" -> "is from a trade that hasn’t settled yet.";
+                case "PENDING_TRANSFER" -> "is reserved for a pending transfer.";
+                case "ACCOUNT_RESTRICTION" -> "is subject to an account restriction. Contact support for details.";
+                default -> throw new IllegalArgumentException("Unapproved template");
+            };
+            return available + " The other " + money(context.hold().amount()) + " " + reason;
         }
         var check = context.deposit();
         String reason = " Your " + money(check.amount()) + " check is on hold while it clears.";

@@ -1,6 +1,7 @@
 package com.example.scout.agent;
 
 import com.example.scout.model.Records.*;
+import com.example.scout.client.ServiceClient.Calls;
 import com.example.scout.rag.PolicyIndex.Match;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,9 +19,11 @@ final class Run {
     final String provider;
     private static final Logger log = LoggerFactory.getLogger(Run.class);
     final RunBudget budget;
+    final Calls services;
     private String policyId = "none";
 
-    Run(String provider, RunBudget budget) {
+    Run(String provider, RunBudget budget, Calls services) {
+        this.services = services;
         this.provider = provider;
         this.budget = budget;
     }
@@ -56,6 +59,12 @@ final class Run {
     }
 
     private Reply complete(String status, String answer, List<String> suggestions, Handoff handoff) {
+        var requests = services.trace();
+        if (!requests.isEmpty()) {
+            int position = handoff == null ? trace.size() : trace.size() - 1;
+            trace.add(position, new Step("HTTP requests", requests.size() == 1 ? "1 call" : requests.size() + " calls",
+                    String.join("\n", requests), List.of(), false));
+        }
         log.debug("intent={} status={} reads={} chatCalls={} policy={} sources={} elapsedMs={}",
                 trace.getFirst().summary(), status, budget.reads(), budget.calls(), policyId,
                 evidence.stream().map(Source::id).toList(), TimeUnit.NANOSECONDS.toMillis(budget.elapsed()));

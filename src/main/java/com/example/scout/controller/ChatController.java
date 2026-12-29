@@ -3,7 +3,6 @@ package com.example.scout.controller;
 import com.example.scout.agent.ScoutAgent;
 import com.example.scout.model.Records.*;
 import com.example.scout.model.Scenario;
-import com.example.scout.tools.DemoTools.Scope;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -38,7 +37,7 @@ public class ChatController {
                 session.removeAttribute("previous");
                 session.setAttribute("scenario", message.scenario());
             }
-            var reply = agent.ask(new Scope("demo", message.scenario()), question, (String) session.getAttribute("check"));
+            var reply = agent.ask(session.getId(), message.scenario(), question, (String) session.getAttribute("check"));
             if ("SUPPORT".equals(reply.trace().getFirst().summary())
                     && session.getAttribute("previous") instanceof List<?> previous) {
                 var sources = previous.stream().map(Source.class::cast).toList();

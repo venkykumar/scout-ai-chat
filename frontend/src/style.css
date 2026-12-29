@@ -93,6 +93,9 @@ summary .reads {padding:.14rem .4rem 0 .7rem;color:#0a101a}
 .reads>span {display:flex;align-items:center;gap:1.1rem;padding:.54rem 0}
 .reads>span+span {border-top:1px solid var(--line)}
 .reads code {margin-left:auto;color:var(--muted)}
+.requests {margin-top:.6rem}
+.requests code {display:block;padding:.5rem 0;overflow-wrap:anywhere;line-height:1.5}
+.requests code+code {border-top:1px solid var(--line)}
 details p,.handoff p {margin:.6rem 0;font-size:1rem;line-height:1.45}
 .records {padding:1rem 0}
 .record {padding:1.1rem .85rem;line-height:1.45}

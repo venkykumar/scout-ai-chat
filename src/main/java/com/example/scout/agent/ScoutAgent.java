@@ -4,41 +4,39 @@ import com.example.scout.model.Records.*;
 import com.example.scout.model.Scenario;
 import com.example.scout.rag.PolicyIndex;
 import com.example.scout.rag.PolicyQuery;
-import com.example.scout.tools.DemoTools;
-import com.example.scout.tools.DemoTools.Read;
-import com.example.scout.tools.DemoTools.Scope;
+import com.example.scout.client.ServiceClient;
+import com.example.scout.model.ServiceApi;
+import com.example.scout.model.ServiceApi.Read;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
 import java.util.concurrent.*;
 
 import static com.example.scout.agent.ResponseAssembler.money;
-import static com.example.scout.model.Records.TODAY;
 import static com.example.scout.model.Records.Intent.*;
 
 @Service
 public class ScoutAgent {
     private final IntentRouter router;
-    private final DemoTools tools;
-    private final PolicyIndex policies;
+    private final ServiceClient client;
     private final ModelGateway model;
     private final ResponseChecker checker;
     private final ResponseAssembler assembler;
     private final ExecutorService readers;
 
-    public ScoutAgent(IntentRouter router, DemoTools tools, ModelGateway model,
-                      ResponseChecker checker, ResponseAssembler assembler, ExecutorService readers, PolicyIndex policies) {
-        this.policies = policies;
+    public ScoutAgent(IntentRouter router, ServiceClient client, ModelGateway model,
+                      ResponseChecker checker, ResponseAssembler assembler, ExecutorService readers) {
         this.router = router;
-        this.tools = tools;
+        this.client = client;
         this.model = model;
         this.checker = checker;
         this.assembler = assembler;
         this.readers = readers;
     }
 
-    public Reply ask(Scope scope, String question, String previousCheck) {
-        Run run = new Run(model.provider(), new RunBudget(readers, System::nanoTime));
+    public Reply ask(String sessionId, Scenario scenario, String question, String previousCheck) {
+        Run run = new Run(model.provider(), new RunBudget(readers, System::nanoTime),
+                client.forSession(sessionId, scenario == Scenario.STALE));
         Route route = router.route(question, previousCheck != null);
         if (route.intent() == CHECK_AVAILABILITY && route.time() == null && previousCheck != null
                 && !question.toLowerCase(Locale.US).contains("check") && !previousCheck.isEmpty()) {
@@ -54,31 +52,42 @@ public class ScoutAgent {
         run.step("Intent router", route.intent().name(), detail);
         try {
             return switch (route.intent()) {
-                case POLICY -> generalPolicy(run, scope, PolicyQuery.general(question));
+                case POLICY -> generalPolicy(run, PolicyQuery.general(question));
                 case SUPPORT -> run.handoff("Customer request", "Here’s a draft for support. This demo doesn’t send it.", false);
                 case SECURITY -> run.handoff("Possible account takeover", "Contact account security directly. This simulator cannot contact them for you.", true);
                 case REFUSE -> run.done("Blocked", "I can only explain your demo account. I can’t move funds or access other accounts.", "Talk to support");
                 case CLARIFY -> run.done("Clarify", "Do you mean a check deposit or a withdrawal problem?",
                         "When will my check clear?", "Why can’t I withdraw?", "Talk to support");
                 case BALANCE, WITHDRAWAL_ISSUE, CHECK_AVAILABILITY ->
-                        investigate(run, scope, route, question.toLowerCase(Locale.US).contains("why"));
+                        investigate(run, route, question.toLowerCase(Locale.US).contains("why"));
             };
         } catch (RunBudget.Exhausted exhausted) {
             return run.handoff("Request budget reached", "I couldn’t finish the checks. Please contact support.", false);
-        } catch (CompletionException | SecurityException failure) {
-            if (failure.getCause() instanceof TimeoutException) {
+        } catch (CompletionException failure) {
+            var cause = failure.getCause();
+            var api = cause instanceof ServiceClient.Failure f ? f : null;
+            if (cause instanceof TimeoutException || api != null && api.status == 408) {
                 return run.handoff("Lookup timed out", "I couldn’t verify all the records in time. Please contact support.", false);
             }
-            if (failure instanceof SecurityException || failure.getCause() instanceof SecurityException) {
+            if (api != null && (api.status == 401 || api.status == 403)) {
                 return run.handoff("Access denied", "I can’t verify access to this account. Please contact support.", false);
+            }
+            if (api != null && api.route.equals(ServiceApi.POLICY)) {
+                return run.handoff("Policy search unavailable", "I couldn’t verify the current policy. Please contact support.", false);
+            }
+            if (api != null && api.route.startsWith(ServiceApi.DEPOSITS)) {
+                return run.handoff("Deposit lookup unavailable", "I couldn’t verify the deposit. Please contact support.", false);
+            }
+            if (api != null && !api.route.equals(ServiceApi.BALANCE)) {
+                return run.handoff("Diagnostic lookup unavailable", "I couldn’t verify the reason. Please contact support.", false);
             }
             return run.handoff("Account lookup unavailable", "I couldn’t verify your account. Please try again or contact support.", false);
         }
     }
 
-    private Reply generalPolicy(Run run, Scope scope, PolicyQuery query) {
+    private Reply generalPolicy(Run run, PolicyQuery query) {
         var result = run.budget.read("POLICY",
-                () -> policies.search(query, TODAY, scope.scenario() == Scenario.STALE)).join();
+                () -> run.services.search(query)).join();
         if (result.isEmpty()) return run.handoff("No current policy",
                 "I couldn’t verify a current policy for that question. Please contact support.", false);
         var match = result.get();
@@ -96,9 +105,9 @@ public class ScoutAgent {
                 + "Selected " + match.passage().id() + ". Similarity measures relevance only.";
     }
 
-    private Reply investigate(Run run, Scope scope, Route route, boolean why) {
+    private Reply investigate(Run run, Route route, boolean why) {
         boolean specific = route.intent() == CHECK_AVAILABILITY;
-        var account = run.budget.read("ACCOUNT", () -> tools.balance(scope));
+        var account = run.budget.read("ACCOUNT", run.services::balance);
         Balance first = specific ? null : account.join();
         if (!specific) {
             run.account(first);
@@ -107,10 +116,12 @@ public class ScoutAgent {
                 return run.done("Verified", "Your total balance is " + money(first.total()) + ". You can withdraw "
                         + money(first.available()) + " now.", "Why can’t I withdraw?", "Talk to support");
             }
-            if ("UNKNOWN".equals(first.reason())) return diagnose(run, scope, first);
+            if ("UNKNOWN".equals(first.reason())) return diagnose(run, first);
         }
-        var deposits = run.budget.read("DEPOSITS", () -> tools.checks(scope, route, specific ? null : first.reference()));
-        var policy = run.budget.read("POLICY", () -> policies.search(PolicyQuery.CHECK, TODAY, scope.scenario() == Scenario.STALE));
+        var deposits = run.budget.read("DEPOSITS", () -> run.services.checks(route, specific ? null : first.reference()));
+        var policy = run.budget.read("POLICY", () -> run.services.search(PolicyQuery.CHECK));
+        // Let siblings finish for the trace, then check each result in evidence order.
+        CompletableFuture.allOf(account, deposits, policy).handle((ignored, error) -> null).join();
         Balance a = account.join();
         if (specific) run.account(a);
         List<Deposit> matches = deposits.join();
@@ -134,7 +145,7 @@ public class ScoutAgent {
         return finish(run, new Context(a, matches.getFirst(), current.get().passage(), null), why);
     }
 
-    private Reply diagnose(Run run, Scope scope, Balance a) {
+    private Reply diagnose(Run run, Balance a) {
         var allowed = EnumSet.of(Read.DEPOSITS, Read.TRADES, Read.TRANSFERS, Read.RESTRICTIONS);
         for (int round = 0; round < 2; round++) {
             boolean retry = round == 1;
@@ -145,16 +156,21 @@ public class ScoutAgent {
                     || new HashSet<>(plan.reads()).size() != plan.reads().size()) {
                 return run.handoff("Invalid tool plan", "I couldn’t verify the reason. Please contact support.", false);
             }
-            var tasks = plan.reads().stream().map(t -> run.budget.read(t.name(), () -> tools.diagnostic(scope, t))).toList();
+            var tasks = plan.reads().stream().map(t -> run.budget.read(t.name(), () -> run.services.diagnostic(t))).toList();
+            CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
             var results = tasks.stream().map(CompletableFuture::join).toList();
             run.step(retry ? "Final diagnostic read" : "Parallel diagnostics", String.join(", ",
-                    plan.reads().stream().map(Enum::name).toList()), "Results in USD " + results
+                    plan.reads().stream().map(Enum::name).toList()), "Results in USD " + results.stream().map(ServiceApi.Hold::amount).toList()
                     + (retry ? ". No more reads permitted." : ". One more round permitted."));
-            if (retry && results.getFirst() > 0) {
-                run.evidence.add(new Source("M1", "Margin", "Margin API", Map.of("Reserved", results.getFirst())));
-                return finish(run, new Context(a, null, null, results.getFirst()), false);
+            var active = results.stream().filter(h -> h.amount() > 0).toList();
+            if (active.size() == 1 && active.getFirst().kind() != Read.DEPOSITS) {
+                var hold = active.getFirst();
+                var kind = hold.kind();
+                run.evidence.add(new Source(kind.source, kind.label, kind.label + " API",
+                        Map.of("Reserved", hold.amount(), "Currency", hold.currency())));
+                return finish(run, new Context(a, null, null, hold), false);
             }
-            if (results.stream().anyMatch(value -> value != 0)) break;
+            if (!active.isEmpty()) break;
             allowed = EnumSet.of(Read.MARGIN);
         }
         return run.handoff("Diagnostic limit reached", "You can withdraw " + money(a.available())
@@ -165,7 +181,7 @@ public class ScoutAgent {
         Proposal supported = checker.supported(facts);
         if (supported == null) return run.handoff("Conflicting records",
                 "The account and hold records disagree. Please contact support to review them.", false);
-        run.step("Context builder", facts.margin() == null ? "One matching check · Policy current" : "Margin matches the gap",
+        run.step("Context builder", facts.hold() == null ? "One matching check · Policy current" : facts.hold().kind().label + " matches the gap",
                 "Validated the evidence and removed account and deposit identifiers. Only the displayed facts can reach the model.");
         Proposal candidate = model.local() ? supported
                 : run.budget.model(() -> model.select(run.evidence, supported));
@@ -177,6 +193,6 @@ public class ScoutAgent {
                 ? "Amounts and date from verified records" : "Amounts from verified records",
                 "Server code inserts values from the original records. No generated prose is displayed.");
         String answer = assembler.render(facts, approved, why);
-        return run.done("Verified", answer, facts.margin() != null || why ? "What’s my balance?" : "Why is it on hold?", "Talk to support");
+        return run.done("Verified", answer, facts.hold() != null || why ? "What’s my balance?" : "Why is it on hold?", "Talk to support");
     }
 }

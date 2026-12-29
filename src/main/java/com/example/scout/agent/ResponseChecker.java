@@ -14,9 +14,11 @@ public class ResponseChecker {
     public Proposal supported(Context context) {
         Balance a = context.account();
         if (a == null || a.available() < 0 || a.gap() <= 0) return null;
-        if (context.margin() != null) {
-            return "UNKNOWN".equals(a.reason()) && context.margin() == a.gap()
-                    ? new Proposal("MARGIN_RESTRICTION", List.of("A1", "M1")) : null;
+        var hold = context.hold();
+        if (hold != null) {
+            return "UNKNOWN".equals(a.reason()) && hold.amount() == a.gap()
+                    && "USD".equals(hold.currency()) && hold.kind() != null && hold.kind().template != null
+                    ? new Proposal(hold.kind().template, List.of("A1", hold.kind().source)) : null;
         }
         Deposit d = context.deposit();
         var p = context.policy();

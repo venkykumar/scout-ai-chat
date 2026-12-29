@@ -18,7 +18,9 @@ function TraceStep({step, sources}: {step: Step; sources: Source[]}) {
           return <span key={id}><Icon/>{label}<code>{sources.some(s => s.id === id) ? id : 'No match'}</code></span>
         })}</span>}
       </summary>
-      <p>{step.detail}</p>
+      {step.title === 'HTTP requests'
+        ? <div className="requests">{step.detail.split('\n').map(line => <code key={line}>{line}</code>)}</div>
+        : <p>{step.detail}</p>}
     </details>
   </li>
 }
