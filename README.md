@@ -74,35 +74,52 @@ The [request budget](src/main/java/com/example/scout/agent/RunBudget.java) allow
 
 For a sanitized log summary, start the JAR with `--logging.level.com.example.scout.agent.Run=DEBUG`. Each line includes intent, outcome, tool names, chat call count, policy ID, evidence IDs and elapsed milliseconds. It omits the question, account identifiers and balances. A verified template is a source check. Customer resolution is a separate outcome.
 
+## Where Scout calls the LLM
+
+**Local mode is the default and makes zero chat model calls.** In [hosted mode](#optional-hosted-models), [ScoutAgent](src/main/java/com/example/scout/agent/ScoutAgent.java) calls [ModelGateway](src/main/java/com/example/scout/agent/ModelGateway.java). Both `plan()` and `select()` use Spring AI’s `ChatModel.call(prompt)` inside `ask()`. The **Hosted LLM** arrows below show each request and response.
+
+| Scenario | Hosted chat calls | What the model decides |
+| --- | ---: | --- |
+| Verified check hold | 1 | Select a template and cite the verified records |
+| Unknown cause, explained in the first round | 2 | Propose reads, then select a template and citations |
+| Unknown cause, explained by margin | 3 | Propose reads, request the margin check, then select a template and citations |
+| General policy question | 0 | Scout quotes the matching passage directly |
+
+Scout routes the question, validates each plan, calls the APIs and fills in amounts and dates. The model receives the balance gap and allowed read names for planning, or sanitized evidence for answer selection. If the evidence is insufficient, Scout skips answer selection. The **Execution trace** counts chat calls for the turn. Optional startup embeddings are separate.
+
 ## Sequence diagram for a check on hold
 
-In the **Check on hold** scenario, the customer asks, “I deposited a $1,000 check yesterday. When can I withdraw it?” Scout knows the deposit type up front, so it can start all three reads together. The Deposits API supplies the January 7 estimate. The policy explains why the balance includes funds that are still clearing.
+“I deposited a $1,000 check yesterday. When can I withdraw it?” Scout starts three independent reads. The **only hosted LLM call** comes after Scout verifies the balance, deposit and policy. The January 7 estimate comes from the Deposits API.
 
 ```mermaid
 sequenceDiagram
     participant UI as Web client
     participant S as Scout
-    participant A as Accounts API
-    participant D as Deposits API
+    participant B as Banking APIs
     participant P as Policy search
+    participant L as Hosted LLM
     UI->>S: POST /api/chat
     S->>S: Route to CHECK_AVAILABILITY
     par Balance
-        S->>A: GET /api/me/account/balance
-        A-->>S: A1 · $1,200 total, $200 available
+        S->>B: GET /api/me/account/balance
+        B-->>S: A1 · $1,200 total, $200 available
     and Check by amount and date
-        S->>D: GET /api/me/deposits
-        D-->>S: D1 · $1,000 check, January 7 estimate
+        S->>B: GET /api/me/deposits
+        B-->>S: D1 · $1,000 check, January 7 estimate
     and Policy by topic
         S->>P: POST /api/policies/search
         P->>P: Filter and rank Markdown passages
         P-->>S: P1 · Check clearing rule
     end
     S->>S: Verify A1, D1 and P1 agree
-    opt Hosted chat enabled
-        S->>S: Ask model for template and citations
+    alt Hosted chat
+        S->>L: Call 1 · select() with verified facts and policy
+        L-->>S: CHECK_HOLD_WITH_ESTIMATE and A1, D1, P1
+        S->>S: Validate proposal or use fallback
+    else Local chat
+        S->>S: Choose the supported template
     end
-    S->>S: Check proposal and insert verified values
+    S->>S: Insert amounts from A1 and estimate from D1
     S-->>UI: $200 available now, January 7 estimate and sources
 ```
 
@@ -110,15 +127,15 @@ sequenceDiagram
 
 ## Sequence diagram for a withdrawal issue
 
-“Why can’t I withdraw my money?” gives Scout no deposit details. The account reason determines which calls run next. **Withdrawal issue** uses a deposit ID from the balance response. **Unknown cause** runs the four first-round checks shown below in local mode. In hosted mode a validated plan can select a subset.
+“Why can’t I withdraw my money?” Scout reads the balance first. If the reason points to a check, Scout already knows which APIs to call. If the reason is unknown, hosted mode can ask the LLM to plan the investigation.
 
 ```mermaid
 sequenceDiagram
     participant S as Scout
     participant A as Accounts API
     participant D as Deposits API
-    participant H as Hold APIs
     participant P as Policy search
+    participant L as Hosted LLM
     S->>A: GET /api/me/account/balance
     A-->>S: A1 · Balance, reason and optional reference
     alt Pending check with a reference
@@ -130,25 +147,50 @@ sequenceDiagram
             P-->>S: P1 · Current rule
         end
         S->>S: Reconcile deposit with the balance gap
+        opt Hosted chat with verified evidence
+            S->>L: Call 1 · select() with A1, D1 and P1 facts
+            L-->>S: Template and source IDs
+        end
+        S->>S: Validate and render the answer
     else Unknown reason
-        par Check deposits
-            S->>D: GET /api/me/deposits
-        and Trades
-            S->>H: GET /api/me/trades/unsettled
-        and Transfers
-            S->>H: GET /api/me/transfers/pending
-        and Account restrictions
-            S->>H: GET /api/me/restrictions
-        end
-        opt All selected reads succeeded and found zero held
-            S->>H: GET /api/me/margin/requirements
-            H-->>S: Margin reserve
-        end
-        S->>S: Verify one cause matches the gap or hand off
+        S->>S: Start the diagnostic flow below
     end
 ```
 
-A failed request never counts as a zero balance. With **Unsettled trade**, T1 explains the full $1,000 gap, so Scout skips margin. With **No cause found**, the sixth read returns zero and Scout drafts a handoff.
+### Unknown cause with three hosted LLM calls
+
+This **Unknown cause** example starts after the balance lookup. The first plan selects all four allowed reads. A hosted model can choose a subset. Scout rejects invalid or repeated reads and drafts a handoff if the plan fails validation.
+
+```mermaid
+sequenceDiagram
+    participant S as Scout
+    participant B as Banking APIs
+    participant L as Hosted LLM
+    S->>L: Call 1 · plan() with $1,000 gap and allowed reads
+    L-->>S: DEPOSITS, TRADES, TRANSFERS, RESTRICTIONS
+    S->>S: Validate the plan and reserve the reads
+    par Check deposits
+        S->>B: GET /api/me/deposits
+    and Trades
+        S->>B: GET /api/me/trades/unsettled
+    and Transfers
+        S->>B: GET /api/me/transfers/pending
+    and Account restrictions
+        S->>B: GET /api/me/restrictions
+    end
+    B-->>S: All four reads succeed with no holds
+    S->>L: Call 2 · plan() with only MARGIN allowed
+    L-->>S: MARGIN
+    S->>S: Validate the final read
+    S->>B: GET /api/me/margin/requirements
+    B-->>S: M1 · $1,000 margin reserve
+    S->>S: Verify M1 matches the A1 gap
+    S->>L: Call 3 · select() with A1 and M1 facts
+    L-->>S: MARGIN_RESTRICTION and A1, M1
+    S->>S: Validate citations and render verified amounts
+```
+
+In local mode, Java selects the reads and template directly. With **Unsettled trade**, T1 explains the gap in the first round, so Scout skips margin. With **No cause found**, the margin read returns zero and Scout drafts a handoff without calling `select()`. A failed request never counts as a zero balance.
 
 ## Policy retrieval and RAG
 
